@@ -1,5 +1,7 @@
-import type { Cards } from './types';
+import type { Cards, ExamRecord } from './types';
 import type { Streak } from './study';
+
+export type { ExamRecord };
 
 export type SessionMode = 'practice' | 'exam';
 
@@ -19,13 +21,6 @@ export interface Session {
   /** Exam mode: epoch ms when time runs out. */
   endsAt?: number;
   finished: boolean;
-}
-
-export interface ExamRecord {
-  at: number;
-  score: number;
-  correct: number;
-  total: number;
 }
 
 export interface AppState {

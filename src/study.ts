@@ -1,4 +1,4 @@
-import type { Card, Cards, Domain, DomainId, Question } from './types';
+import type { Card, Cards, Domain, DomainId, ExamRecord, Question, Skill } from './types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -82,24 +82,66 @@ export function domainQuota(domains: readonly Domain[], size: number): Record<Do
   return quota;
 }
 
-/** Picks an exam-weighted set; if a domain has too few questions the gap is filled from the others. */
+/**
+ * Picks an exam-weighted mock exam. Within each domain it spreads questions across skills and
+ * prefers questions that were never in a mock exam, then those mocked longest ago, so consecutive
+ * mock exams are different exams. If a domain runs short, the gap is filled from the others.
+ */
 export function pickMockExam(
   questions: readonly Question[],
   domains: readonly Domain[],
   size: number,
   rng: Rng = Math.random,
+  lastMocked: Readonly<Record<string, number>> = {},
 ): Question[] {
-  const quota = domainQuota(domains, Math.min(size, questions.length));
+  const total = Math.min(size, questions.length);
+  const quota = domainQuota(domains, total);
   const picked: Question[] = [];
   for (const d of domains) {
-    picked.push(...shuffle(questions.filter((q) => q.domain === d.id), rng).slice(0, quota[d.id]));
+    picked.push(...pickSpread(questions.filter((q) => q.domain === d.id), quota[d.id], rng, lastMocked));
   }
   const pickedIds = new Set(picked.map((q) => q.id));
-  const fill = shuffle(questions.filter((q) => !pickedIds.has(q.id)), rng);
-  picked.push(...fill.slice(0, Math.min(size, questions.length) - picked.length));
+  picked.push(...pickSpread(questions.filter((q) => !pickedIds.has(q.id)), total - picked.length, rng, lastMocked));
   return shuffle(picked, rng);
 }
 
+/** Takes `count` questions, freshest first, rotating across skills so no skill dominates. */
+function pickSpread(
+  pool: readonly Question[],
+  count: number,
+  rng: Rng,
+  lastMocked: Readonly<Record<string, number>>,
+): Question[] {
+  const age = (q: Question) => lastMocked[q.id] ?? -Infinity;
+  const bySkill = new Map<string, Question[]>();
+  for (const q of shuffle(pool, rng)) {
+    if (!bySkill.has(q.skill)) bySkill.set(q.skill, []);
+    bySkill.get(q.skill)!.push(q);
+  }
+  // Stable sort keeps the shuffled order among equally fresh questions.
+  const buckets = shuffle([...bySkill.values()], rng).map((b) => ({ items: b.sort((x, y) => age(x) - age(y)), taken: 0 }));
+  const result: Question[] = [];
+  while (result.length < count) {
+    let best: (typeof buckets)[number] | undefined;
+    for (const b of buckets) {
+      if (b.taken >= b.items.length) continue;
+      if (!best) { best = b; continue; }
+      const a = age(b.items[b.taken]);
+      const bestAge = age(best.items[best.taken]);
+      if (a < bestAge || (a === bestAge && b.taken < best.taken)) best = b;
+    }
+    if (!best) break;
+    result.push(best.items[best.taken++]);
+  }
+  return result;
+}
+
+/** Epoch ms each question last appeared in a mock exam. */
+export function lastMockedAt(exams: readonly ExamRecord[]): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const e of exams) for (const id of e.questionIds ?? []) result[id] = Math.max(result[id] ?? 0, e.at);
+  return result;
+}
 /**
  * Approximates the 1–1000 exam scale linearly. Microsoft's real scaled score is not linear,
  * so this is a readiness indicator only.
@@ -134,12 +176,78 @@ export function domainStats(questions: readonly Question[], domains: readonly Do
   });
 }
 
-/** Exam-weighted mastery across domains, 0–1. */
-export function readiness(stats: readonly DomainStat[]): number {
-  const totalWeight = stats.reduce((sum, s) => sum + s.domain.weight, 0);
-  return stats.reduce((sum, s) => sum + (s.total === 0 ? 0 : (s.mastered / s.total) * s.domain.weight), 0) / totalWeight;
+// ── Exam readiness ──────────────────────────────────────────────────────────
+// "Ready" is deliberately stricter than the real exam: four mock exams in a row, each with
+// mostly new questions, at 80% overall and 70% in every domain, plus solid knowledge of every skill.
+
+/** Mock score needed to count as a pass towards readiness (the real exam needs 700). */
+export const READY_SCORE = 800;
+/** Every domain in a qualifying mock must be at least this share correct. */
+export const READY_DOMAIN_SHARE = 0.7;
+/** Consecutive qualifying mocks needed. */
+export const READY_STREAK = 4;
+/** Share of a mock's questions that must not have appeared in the previous mocks of the streak. */
+export const READY_FRESH_SHARE = 0.8;
+/** A question is "solid" once answered correctly at least twice in a row (Leitner box 2+). */
+export const SOLID_BOX = 2;
+/** Share of a skill's questions that must be solid. */
+export const SOLID_SKILL_SHARE = 0.8;
+
+export interface SkillStat {
+  skill: Skill;
+  total: number;
+  seen: number;
+  solid: number;
+  isSolid: boolean;
 }
 
+export function skillStats(questions: readonly Question[], skills: readonly Skill[], cards: Cards): SkillStat[] {
+  return skills.map((skill) => {
+    const inSkill = questions.filter((q) => q.skill === skill.id);
+    const solid = inSkill.filter((q) => (cards[q.id]?.box ?? 0) >= SOLID_BOX).length;
+    return {
+      skill,
+      total: inSkill.length,
+      seen: inSkill.filter((q) => cards[q.id]).length,
+      solid,
+      isSolid: inSkill.length > 0 && solid / inSkill.length >= SOLID_SKILL_SHARE,
+    };
+  });
+}
+
+/** Whether a mock passes the readiness bar, judged against the mocks taken just before it. */
+export function examQualifies(record: ExamRecord, previous: readonly ExamRecord[]): boolean {
+  if (record.score < READY_SCORE || !record.domains || !record.questionIds) return false;
+  if (Object.values(record.domains).some((d) => d.total > 0 && d.correct / d.total < READY_DOMAIN_SHARE)) return false;
+  const recent = new Set(previous.slice(-(READY_STREAK - 1)).flatMap((e) => e.questionIds ?? []));
+  const fresh = record.questionIds.filter((id) => !recent.has(id)).length;
+  return fresh / record.questionIds.length >= READY_FRESH_SHARE;
+}
+
+/** Number of qualifying mock exams in a row, counting back from the latest. */
+export function passStreak(exams: readonly ExamRecord[]): number {
+  let streak = 0;
+  for (let i = exams.length - 1; i >= 0 && examQualifies(exams[i], exams.slice(0, i)); i--) streak++;
+  return streak;
+}
+
+export interface Readiness {
+  skillsSolid: number;
+  skillsTotal: number;
+  passStreak: number;
+  ready: boolean;
+}
+
+export function examReadiness(skillStatsList: readonly SkillStat[], exams: readonly ExamRecord[]): Readiness {
+  const skillsSolid = skillStatsList.filter((s) => s.isSolid).length;
+  const streak = passStreak(exams);
+  return {
+    skillsSolid,
+    skillsTotal: skillStatsList.length,
+    passStreak: streak,
+    ready: skillsSolid === skillStatsList.length && streak >= READY_STREAK,
+  };
+}
 export function dayKey(time: number): string {
   const d = new Date(time);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

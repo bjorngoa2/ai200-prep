@@ -9,12 +9,27 @@ It is built for short sessions on the bus or train, in the style of driving-theo
 - **Review mistakes:** spaced repetition (Leitner boxes at 0, 1, 3, 7, 16 and 35 days) brings missed questions back until they stick.
 - **Mock exam:** 45 questions in 100 minutes, weighted by the study guide's skill areas, with a flag, a question grid and a linear estimate of the 1–1000 score.
 - **Practice by skill area:** drill one domain at a time and see mastery and accuracy per domain.
+- **Practice one skill:** each of the study guide's 27 skills can be drilled on its own from the readiness card.
+- **Exam readiness:** a strict checklist that tells you when you're ready to book the exam (see below).
+- Code-reading questions show C#, Python, Bicep, KQL, CLI and other snippets the way the exam does.
 - Every question has an explanation and a link to Microsoft Learn.
 - Works fully offline once installed; progress is stored on the device in `localStorage`.
 
 The questions are original practice material written from the study guide's skills outline.
 They are not real exam questions.
 Take Microsoft's free practice assessment as well before booking the exam.
+
+## When am I ready?
+
+The home screen shows **Exam ready** once both of these are true:
+
+1. **Every skill is solid.** For each of the 27 skills, at least 80% of its questions are answered correctly twice in a row (Leitner box 2 or higher).
+2. **Four mock exams passed in a row.** Each needs a score of 800 or more and at least 70% in every skill area.
+   At least 80% of each mock's questions must be new compared with the three mocks before it, so you can't pass by remembering answers.
+
+The bar is deliberately higher than the real exam's 700, because the mock score is only a linear estimate of Microsoft's scaled score.
+Mock exams pick questions you haven't seen in a mock recently and spread them across every skill, so four mocks in a row cover most of the bank.
+Reaching **Exam ready** is a strong signal, not a guarantee.
 
 ## Develop
 
@@ -27,9 +42,10 @@ npm run preview   # serve dist/ with the service worker
 npm run icons     # regenerate PNG icons from public/logo.svg
 ```
 
-Questions live in `src/questions.ts`.
+Questions live in `src/questions/`, one file per area, and each one is tagged with a `skill` id from `src/skills.ts`.
+Put code-reading snippets in the optional `code` field, indented with two spaces.
 Wrap inline code in backticks, and end multi-answer questions with `(Choose two.)`.
-`npm test` checks the whole bank for broken answers, duplicates and formatting.
+`npm test` checks the whole bank for broken answers, duplicates and formatting, and requires a minimum number of questions for every skill.
 
 ## Deploy and install on your phone
 

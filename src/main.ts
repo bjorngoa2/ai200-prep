@@ -1,31 +1,43 @@
 import './style.css';
 import { registerSW } from 'virtual:pwa-register';
-import { DOMAINS, QUESTIONS } from './questions';
+import { DOMAINS, QUESTIONS, SKILLS } from './questions';
 import {
   PASS_SCORE,
+  READY_DOMAIN_SHARE,
+  READY_FRESH_SHARE,
+  READY_SCORE,
+  READY_STREAK,
+  SOLID_SKILL_SHARE,
   currentStreak,
   domainStats,
   dueQuestions,
+  examQualifies,
+  examReadiness,
   isCorrect,
+  lastMockedAt,
+  passStreak,
   pickMockExam,
   pickQuickSession,
-  readiness,
   review,
   scaledScore,
   shuffle,
+  skillStats,
   updateStreak,
 } from './study';
 import { loadState, saveState, type Session, type SessionMode } from './storage';
-import type { DomainId, Question } from './types';
+import type { DomainId, ExamRecord, Question } from './types';
 
 const QUICK_SIZE = 10;
 const EXAM_SIZE = 45;
 const EXAM_MINUTES = 100;
+/** Mock exams kept for history and freshness; enough to rotate through the whole bank. */
+const EXAM_HISTORY = 50;
 
 type View = 'home' | 'session' | 'results';
 
 const byId = new Map(QUESTIONS.map((q) => [q.id, q]));
 const domainName = new Map(DOMAINS.map((d) => [d.id, d.name]));
+const skillName = new Map(SKILLS.map((s) => [s.id, s.name]));
 const app = document.querySelector<HTMLDivElement>('#app')!;
 
 let state = loadState();
@@ -43,6 +55,10 @@ function escapeHtml(text: string): string {
 /** Escapes text and renders `backticks` as inline code. */
 function fmt(text: string): string {
   return escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function codeBlock(code: string): string {
+  return `<pre class="code-block"><code>${escapeHtml(code.replace(/^\n+|\s+$/g, ''))}</code></pre>`;
 }
 
 function persist(): void {
@@ -108,13 +124,24 @@ function finishSession(): void {
   if (session.mode === 'exam') {
     const questions = questionsOf(session);
     let correct = 0;
+    const domains: NonNullable<ExamRecord['domains']> = {};
     for (const q of questions) {
       const ok = isCorrect(q, session.selections[q.id] ?? []);
       if (ok) correct++;
       recordAnswer(q, ok);
+      const d = (domains[q.domain] ??= { correct: 0, total: 0 });
+      d.total++;
+      if (ok) d.correct++;
     }
-    const record = { at: Date.now(), score: scaledScore(correct, questions.length), correct, total: questions.length };
-    state.exams = [...state.exams, record].slice(-20);
+    const record: ExamRecord = {
+      at: Date.now(),
+      score: scaledScore(correct, questions.length),
+      correct,
+      total: questions.length,
+      questionIds: questions.map((q) => q.id),
+      domains,
+    };
+    state.exams = [...state.exams, record].slice(-EXAM_HISTORY);
   }
   session.finished = true;
   persist();
@@ -135,9 +162,14 @@ function renderHome(): string {
   const due = dueQuestions(QUESTIONS, state.cards, now).length;
   const seen = QUESTIONS.filter((q) => state.cards[q.id]).length;
   const streak = currentStreak(state.streak, now);
-  const ready = readiness(stats);
+  const skills = skillStats(QUESTIONS, SKILLS, state.cards);
+  const readiness = examReadiness(skills, state.exams);
   const resumable = state.session && !state.session.finished ? state.session : null;
   const lastExam = state.exams.at(-1);
+  const skillsByNeed = [...skills].sort((a, b) => Number(a.isSolid) - Number(b.isSolid) || a.solid / a.total - b.solid / b.total);
+  const toWork = skills.length - readiness.skillsSolid;
+  const passDots = Array.from({ length: READY_STREAK }, (_, i) =>
+    `<span class="dot ${i < Math.min(readiness.passStreak, READY_STREAK) ? 'on' : ''}"></span>`).join('');
 
   return `
     <header class="home-header">
@@ -148,9 +180,24 @@ function renderHome(): string {
       <div class="streak" title="Days in a row"><strong>${streak}</strong><span>day streak</span></div>
     </header>
 
-    <section class="card">
-      <div class="row"><span>Readiness</span><strong>${pct(ready)}</strong></div>
-      <div class="bar"><div style="width:${pct(ready)}"></div></div>
+    <section class="card readiness ${readiness.ready ? 'ready' : ''}">
+      <div class="row"><strong>Exam readiness</strong><span class="badge">${readiness.ready ? 'Ready ✓' : 'Not yet'}</span></div>
+      <div class="check">
+        <div class="row"><span>Skills solid</span><strong>${readiness.skillsSolid}/${readiness.skillsTotal}</strong></div>
+        <div class="bar"><div style="width:${pct(readiness.skillsSolid / readiness.skillsTotal)}"></div></div>
+      </div>
+      <div class="check">
+        <div class="row"><span>Mock exams passed in a row</span><strong>${Math.min(readiness.passStreak, READY_STREAK)}/${READY_STREAK}</strong></div>
+        <div class="dots" aria-hidden="true">${passDots}</div>
+      </div>
+      <details class="skills">
+        <summary>${toWork === 0 ? `All ${skills.length} skills are solid` : `${toWork} skill${toWork === 1 ? '' : 's'} to work on`}</summary>
+        ${skillsByNeed.map((s) => `
+          <button class="skill-row" data-action="skill" data-skill="${s.skill.id}">
+            <span class="skill-name">${s.isSolid ? '✓ ' : ''}${escapeHtml(s.skill.name)}</span>
+            <span class="muted small">${s.solid}/${s.total} ›</span>
+          </button>`).join('')}
+      </details>
       <p class="muted small">${seen}/${QUESTIONS.length} seen · ${due} due${lastExam ? ` · last mock ${lastExam.score}` : ''}</p>
     </section>
 
@@ -184,7 +231,9 @@ function renderHome(): string {
     <footer>
       <p class="muted small">Original practice questions based on the
         <a href="https://learn.microsoft.com/en-us/credentials/certifications/resources/study-guides/ai-200" target="_blank" rel="noopener">official study guide</a>.
-        The mock score is a linear estimate; the real exam is scaled and needs ${PASS_SCORE}.</p>
+        You're <strong>exam ready</strong> when every skill is solid (${pct(SOLID_SKILL_SHARE)} of its questions answered right twice in a row)
+        and you pass ${READY_STREAK} different mock exams in a row with ${READY_SCORE}+ and at least ${pct(READY_DOMAIN_SHARE)} in every area.
+        That bar is deliberately higher than the real exam's ${PASS_SCORE}, because the mock score is a linear estimate.</p>
       <button class="link-button" data-action="reset">Reset progress</button>
     </footer>`;
 }
@@ -244,6 +293,7 @@ function renderSession(session: Session): string {
     <main class="question">
       <p class="tag">${escapeHtml(domainName.get(question.domain) ?? '')} · ${escapeHtml(question.topic)}</p>
       <h2>${fmt(question.q)}</h2>
+      ${question.code ? codeBlock(question.code) : ''}
       ${multi ? `<p class="muted small">Choose ${question.answers.length}.</p>` : ''}
       <div class="options">${options}</div>
       ${checked ? `
@@ -278,6 +328,9 @@ function renderResults(session: Session): string {
   const missed = results.filter((r) => !r.ok);
   const score = scaledScore(correct, results.length);
   const passed = score >= PASS_SCORE;
+  const examIndex = isExam ? state.exams.findLastIndex((e) => e.at >= session.startedAt) : -1;
+  const record = examIndex >= 0 ? state.exams[examIndex] : undefined;
+  const counts = record ? examQualifies(record, state.exams.slice(0, examIndex)) : false;
 
   const byDomain = DOMAINS.map((d) => {
     const inDomain = results.filter((r) => r.q.domain === d.id);
@@ -289,6 +342,7 @@ function renderResults(session: Session): string {
     return `
       <details class="card review">
         <summary>${fmt(q.q)}</summary>
+        ${q.code ? codeBlock(q.code) : ''}
         <p class="small"><span class="label bad">Your answer</span><br>${picked}</p>
         <p class="small"><span class="label ok">Correct answer</span><br>${q.answers.map((i) => fmt(q.options[i])).join('<br>')}</p>
         <p class="small">${fmt(q.explanation)}</p>
@@ -300,7 +354,10 @@ function renderResults(session: Session): string {
     <header class="results-header ${isExam ? (passed ? 'pass' : 'fail') : ''}">
       <p class="muted">${escapeHtml(session.title)}</p>
       ${isExam
-        ? `<div class="score">${score}</div><p><strong>${passed ? 'Pass' : 'Not yet'}</strong> · ${correct}/${results.length} correct · pass mark ${PASS_SCORE}</p>`
+        ? `<div class="score">${score}</div><p><strong>${passed ? 'Pass' : 'Not yet'}</strong> · ${correct}/${results.length} correct · pass mark ${PASS_SCORE}</p>
+           ${record ? `<p class="small">${counts
+             ? `✓ Counts toward exam readiness (${Math.min(passStreak(state.exams.slice(0, examIndex + 1)), READY_STREAK)}/${READY_STREAK} in a row)`
+             : `Doesn't count toward readiness: needs ${READY_SCORE}+, at least ${pct(READY_DOMAIN_SHARE)} in every area and ${pct(READY_FRESH_SHARE)} new questions`}</p>` : ''}`
         : `<div class="score">${correct}/${results.length}</div><p>correct</p>`}
     </header>
 
@@ -386,11 +443,16 @@ app.addEventListener('click', (event) => {
     case 'review':
       return startSession('practice', 'Review', dueQuestions(QUESTIONS, state.cards, now).slice(0, QUICK_SIZE * 2));
     case 'exam':
-      return startSession('exam', 'Mock exam', pickMockExam(QUESTIONS, DOMAINS, EXAM_SIZE));
+      return startSession('exam', 'Mock exam', pickMockExam(QUESTIONS, DOMAINS, EXAM_SIZE, Math.random, lastMockedAt(state.exams)));
     case 'domain': {
       const id = target.dataset.domain as DomainId;
       const inDomain = QUESTIONS.filter((q) => q.domain === id);
       return startSession('practice', domainName.get(id) ?? 'Practice', pickQuickSession(inDomain, state.cards, now, QUICK_SIZE));
+    }
+    case 'skill': {
+      const id = target.dataset.skill ?? '';
+      const inSkill = QUESTIONS.filter((q) => q.skill === id);
+      return startSession('practice', skillName.get(id) ?? 'Practice', pickQuickSession(inSkill, state.cards, now, QUICK_SIZE));
     }
     case 'resume':
       return show('session');
@@ -432,6 +494,12 @@ app.addEventListener('click', (event) => {
 });
 
 registerSW({ immediate: true });
+
+// Drop a saved session that refers to questions removed from the bank in an app update.
+if (state.session && questionsOf(state.session).length !== state.session.questionIds.length) {
+  state.session = null;
+  persist();
+}
 
 // An exam whose time ran out while the app was closed is scored on next open.
 if (state.session?.endsAt && !state.session.finished && Date.now() >= state.session.endsAt) finishSession();

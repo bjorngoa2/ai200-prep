@@ -4,20 +4,25 @@ import {
   currentStreak,
   domainQuota,
   domainStats,
+  examQualifies,
+  examReadiness,
   isCorrect,
+  lastMockedAt,
+  passStreak,
   pickMockExam,
   pickQuickSession,
   review,
   scaledScore,
+  skillStats,
   updateStreak,
 } from '../src/study';
-import type { Cards, Domain, Question } from '../src/types';
+import type { Cards, Domain, ExamRecord, Question, Skill } from '../src/types';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date(2026, 11, 6, 8, 0).getTime();
 
-function question(id: string, domain: Question['domain'] = 'data', answers = [0]): Question {
-  return { id, domain, topic: 't', q: 'q', options: ['a', 'b', 'c', 'd'], answers, explanation: 'e', link: 'https://x' };
+function question(id: string, domain: Question['domain'] = 'data', answers = [0], skill = 's1'): Question {
+  return { id, domain, skill, topic: 't', q: 'q', options: ['a', 'b', 'c', 'd'], answers, explanation: 'e', link: 'https://x' };
 }
 
 /** Deterministic RNG so selection tests are reproducible. */
@@ -95,6 +100,89 @@ describe('domainQuota / pickMockExam', () => {
 
   it('never asks for more questions than exist', () => {
     expect(pickMockExam([question('a'), question('b')], DOMAINS, 45, seeded())).toHaveLength(2);
+  });
+
+  it('spreads a domain across its skills instead of clustering on one', () => {
+    const questions = ['s1', 's2', 's3'].flatMap((skill) =>
+      Array.from({ length: 10 }, (_, i) => question(`${skill}-${i}`, 'data', [0], skill)));
+    const exam = pickMockExam(questions, [DOMAINS[1]], 9, seeded());
+    const perSkill = ['s1', 's2', 's3'].map((s) => exam.filter((q) => q.skill === s).length);
+    expect(perSkill).toEqual([3, 3, 3]);
+  });
+
+  it('prefers never-mocked questions, then the ones mocked longest ago', () => {
+    const questions = Array.from({ length: 12 }, (_, i) => question(`q${i}`, 'data'));
+    const lastMocked = { q0: NOW - DAY, q1: NOW - DAY, q2: NOW - DAY, q3: NOW - DAY, q4: NOW - 5 * DAY, q5: NOW - 5 * DAY,
+      q6: NOW - 5 * DAY, q7: NOW - 5 * DAY, q8: NOW - 5 * DAY, q9: NOW - 5 * DAY };
+    const exam = pickMockExam(questions, [DOMAINS[1]], 4, seeded(), lastMocked).map((q) => q.id);
+    expect(exam).toEqual(expect.arrayContaining(['q10', 'q11']));
+    expect(exam.filter((id) => ['q0', 'q1', 'q2', 'q3'].includes(id))).toEqual([]);
+  });
+
+  it('gives back-to-back mocks no overlap while every area has enough questions', () => {
+    const questions = DOMAINS.flatMap((d) => Array.from({ length: 26 }, (_, i) => question(`${d.id}${i}`, d.id, [0], `s${i % 5}`)));
+    const exams: ExamRecord[] = [];
+    const rng = seeded(7);
+    for (let i = 0; i < 2; i++) {
+      const ids = pickMockExam(questions, DOMAINS, 45, rng, lastMockedAt(exams)).map((q) => q.id);
+      exams.push({ at: NOW + i, score: 900, correct: 40, total: 45, questionIds: ids });
+    }
+    expect(new Set(exams.flatMap((e) => e.questionIds!)).size).toBe(90);
+  });
+});
+
+describe('lastMockedAt', () => {
+  it('keeps the latest time each question was mocked and ignores legacy records', () => {
+    const exams: ExamRecord[] = [
+      { at: 1, score: 0, correct: 0, total: 2, questionIds: ['a', 'b'] },
+      { at: 2, score: 0, correct: 0, total: 1 },
+      { at: 3, score: 0, correct: 0, total: 1, questionIds: ['b'] },
+    ];
+    expect(lastMockedAt(exams)).toEqual({ a: 1, b: 3 });
+  });
+});
+
+describe('exam readiness', () => {
+  const ids = (prefix: string, n = 10) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+  const exam = (questionIds: string[], score = 850, domains: ExamRecord['domains'] = { data: { correct: 8, total: 10 } }): ExamRecord =>
+    ({ at: NOW, score, correct: 0, total: questionIds.length, questionIds, domains });
+
+  it('qualifies a mock only with 800+, every area at 70%+ and mostly new questions', () => {
+    expect(examQualifies(exam(ids('a')), [])).toBe(true);
+    expect(examQualifies(exam(ids('a'), 799), [])).toBe(false);
+    expect(examQualifies(exam(ids('a'), 900, { data: { correct: 9, total: 10 }, secure: { correct: 2, total: 3 } }), [])).toBe(false);
+    expect(examQualifies({ at: NOW, score: 900, correct: 9, total: 10 }, [])).toBe(false);
+    // 3 of 10 repeated from the previous mock → only 70% fresh.
+    expect(examQualifies(exam([...ids('a', 3), ...ids('b', 7)]), [exam(ids('a'))])).toBe(false);
+    expect(examQualifies(exam([...ids('a', 2), ...ids('b', 8)]), [exam(ids('a'))])).toBe(true);
+    // Repeats from 4+ mocks ago no longer count against freshness.
+    expect(examQualifies(exam(ids('a')), [exam(ids('a')), exam(ids('b')), exam(ids('c')), exam(ids('d'))])).toBe(true);
+  });
+
+  it('counts qualifying mocks in a row from the latest, reset by a failed one', () => {
+    expect(passStreak([exam(ids('a')), exam(ids('b'), 600), exam(ids('c')), exam(ids('d'))])).toBe(2);
+    expect(passStreak([exam(ids('a')), exam(ids('b')), exam(ids('c')), exam(ids('d'))])).toBe(4);
+    expect(passStreak([exam(ids('a')), exam(ids('a'))])).toBe(0);
+    expect(passStreak([])).toBe(0);
+  });
+
+  it('marks a skill solid at 80% of its questions in box 2+', () => {
+    const skills: Skill[] = [{ id: 's1', domain: 'data', name: 'one', text: '' }, { id: 's2', domain: 'data', name: 'two', text: '' }];
+    const questions = ids('q', 5).map((id) => question(id, 'data', [0], 's1'));
+    const box = (b: number) => ({ box: b, due: NOW, correct: b, wrong: 0 });
+    const cards: Cards = { q0: box(2), q1: box(3), q2: box(2), q3: box(5), q4: box(1) };
+    const [one, two] = skillStats(questions, skills, cards);
+    expect(one).toMatchObject({ total: 5, seen: 5, solid: 4, isSolid: true });
+    expect(two).toMatchObject({ total: 0, isSolid: false });
+    expect(skillStats(questions, skills, { ...cards, q3: box(1) })[0].isSolid).toBe(false);
+  });
+
+  it('is ready only with every skill solid and four qualifying mocks in a row', () => {
+    const solid = { skill: { id: 's', domain: 'data', name: '', text: '' }, total: 1, seen: 1, solid: 1, isSolid: true } as const;
+    const four = [exam(ids('a')), exam(ids('b')), exam(ids('c')), exam(ids('d'))];
+    expect(examReadiness([solid, solid], four)).toEqual({ skillsSolid: 2, skillsTotal: 2, passStreak: 4, ready: true });
+    expect(examReadiness([solid, { ...solid, isSolid: false }], four).ready).toBe(false);
+    expect(examReadiness([solid], four.slice(1)).ready).toBe(false);
   });
 });
 
