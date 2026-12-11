@@ -11,7 +11,11 @@ It is built for short sessions on the bus or train, in the style of driving-theo
 - **Practice by skill area:** drill one domain at a time and see mastery and accuracy per domain.
 - **Practice one skill:** each of the study guide's 27 skills can be drilled on its own from the readiness card.
 - **Exam readiness:** a strict checklist that tells you when you're ready to book the exam (see below).
+- **Accuracy radar:** compare answer accuracy across skill areas alongside question coverage and attempt counts.
 - **Cheat sheet:** search an offline reference for every skill from the home screen; it opens on the skill from your last question.
+- **Interactive labs:** experiment offline with containers, scaling, data retrieval, caching, messaging, secrets and KQL.
+  Lab completion is stored on the device separately from exam readiness.
+  Some labs include replayable animations that can be turned off and respect reduced-motion settings.
 - Code-reading questions show C#, Python, Bicep, KQL, CLI and other snippets the way the exam does.
 - Every question has an explanation and a link to Microsoft Learn.
 - Works fully offline once installed; progress is stored on the device in `localStorage`.

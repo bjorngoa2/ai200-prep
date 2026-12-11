@@ -156,6 +156,8 @@ export interface DomainStat {
   total: number;
   seen: number;
   mastered: number;
+  /** Total answer attempts, including repeated questions. */
+  attempts: number;
   /** Share of answers that were correct, or null when nothing has been answered yet. */
   accuracy: number | null;
 }
@@ -171,6 +173,7 @@ export function domainStats(questions: readonly Question[], domains: readonly Do
       total: inDomain.length,
       seen: domainCards.length,
       mastered: domainCards.filter((c) => c.box >= MASTERED_BOX).length,
+      attempts: answered,
       accuracy: answered === 0 ? null : right / answered,
     };
   });

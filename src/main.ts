@@ -2,6 +2,11 @@ import './style.css';
 import { registerSW } from 'virtual:pwa-register';
 import { DOMAINS, QUESTIONS, SKILLS } from './questions';
 import { CHEAT_SHEET } from './cheatsheet';
+import { LABS, renderLabCatalog, renderLabPage } from './labs';
+import { loadLabProgress, saveLabProgress } from './labs/progress';
+import { loadMotionPreference, replayMotion, saveMotionPreference, stopMotion } from './labs/motion';
+import { renderAccuracyRadar } from './radar';
+import { escapeHtml } from './html';
 import {
   PASS_SCORE,
   READY_DOMAIN_SHARE,
@@ -34,7 +39,7 @@ const EXAM_MINUTES = 100;
 /** Mock exams kept for history and freshness; enough to rotate through the whole bank. */
 const EXAM_HISTORY = 50;
 
-type View = 'home' | 'session' | 'results';
+type View = 'home' | 'session' | 'results' | 'labs' | 'lab';
 
 const byId = new Map(QUESTIONS.map((q) => [q.id, q]));
 const domainName = new Map(DOMAINS.map((d) => [d.id, d.name]));
@@ -44,14 +49,12 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 let state = loadState();
 let view: View = 'home';
 let timer: number | undefined;
+let completedLabs = loadLabProgress();
+let labProgressSaved = true;
+let labMotionEnabled = loadMotionPreference();
+let activeLab = LABS[0];
 
 // ── helpers ──────────────────────────────────────────────────────────────────
-
-const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
-}
 
 /** Escapes text and renders `backticks` as inline code. */
 function fmt(text: string): string {
@@ -213,6 +216,11 @@ function renderHome(): string {
       <span>Search all exam skills · available offline</span>
     </button>
 
+    <button class="action lab-entry" data-action="open-lab">
+      <strong>Interactive labs <span class="lab-entry-badge">HANDS-ON</span></strong>
+      <span>Explore visual challenges across all four skill areas · offline</span>
+    </button>
+
     <button class="action primary" data-action="quick">
       <strong>Quick session</strong>
       <span>${QUICK_SIZE} questions · reviews first, then new ones</span>
@@ -225,6 +233,8 @@ function renderHome(): string {
       <strong>Mock exam</strong>
       <span>${EXAM_SIZE} questions · ${EXAM_MINUTES} min · weighted like the real exam</span>
     </button>
+
+    ${renderAccuracyRadar(stats)}
 
     <h2>Practice by skill area</h2>
     ${stats.map((s) => `
@@ -435,6 +445,19 @@ function render(): void {
       tick(endsAt);
       timer = window.setInterval(() => tick(endsAt), 1000);
     }
+  } else if (view === 'labs' || view === 'lab') {
+    const examInProgress = Boolean(session && session.mode === 'exam' && !session.finished);
+    if (view === 'labs') {
+      app.innerHTML = renderLabCatalog(completedLabs, examInProgress, labProgressSaved);
+    } else {
+      app.innerHTML = renderLabPage(activeLab, completedLabs.includes(activeLab.id), examInProgress, labMotionEnabled);
+      activeLab.mount(app, () => {
+        if (!completedLabs.includes(activeLab.id)) completedLabs.push(activeLab.id);
+        labProgressSaved = saveLabProgress(completedLabs);
+        const status = app.querySelector('#lab-completion');
+        if (status) status.textContent = labProgressSaved ? '✓ Completed' : '✓ Completed · could not save on this device';
+      });
+    }
   } else if (view === 'results' && session?.finished) {
     app.innerHTML = renderResults(session);
   } else {
@@ -483,6 +506,14 @@ app.addEventListener('click', (event) => {
   const now = Date.now();
 
   switch (target.dataset.action) {
+    case 'open-lab':
+      return show('labs');
+    case 'select-lab': {
+      const selected = LABS.find((lab) => lab.id === target.dataset.lab);
+      if (!selected) return;
+      activeLab = selected;
+      return show('lab');
+    }
     case 'open-cheat':
       return app.querySelector<HTMLDialogElement>('.cheat-sheet')?.showModal();
     case 'close-cheat':
@@ -511,6 +542,9 @@ app.addEventListener('click', (event) => {
       if (confirm('Delete all progress, streaks and exam history?')) {
         localStorage.clear();
         state = loadState();
+        completedLabs = loadLabProgress();
+        labProgressSaved = true;
+        labMotionEnabled = loadMotionPreference();
         show('home');
       }
       return;
@@ -543,10 +577,21 @@ app.addEventListener('click', (event) => {
 });
 
 app.addEventListener('change', (event) => {
-  const select = event.target as HTMLSelectElement;
-  if (select.id !== 'cheat-skill') return;
+  const target = event.target;
+  if (target instanceof HTMLInputElement && target.id === 'lab-motion-toggle') {
+    labMotionEnabled = target.checked;
+    saveMotionPreference(labMotionEnabled);
+    app.querySelector('.lab')?.classList.toggle('lab-motion-off', !labMotionEnabled);
+    if (!labMotionEnabled) stopMotion(app);
+    else {
+      const area = app.querySelector<HTMLElement>('[data-motion-area]');
+      if (area) replayMotion(area);
+    }
+    return;
+  }
+  if (!(target instanceof HTMLSelectElement) || target.id !== 'cheat-skill') return;
   const content = app.querySelector('#cheat-content');
-  if (content) content.innerHTML = renderCheatContent(select.value);
+  if (content) content.innerHTML = renderCheatContent(target.value);
 });
 
 app.addEventListener('input', (event) => {
@@ -563,6 +608,10 @@ app.addEventListener('input', (event) => {
   select.innerHTML = renderSkillOptions(matches, selected);
   select.disabled = matches.length === 0;
   app.querySelector('#cheat-content')!.innerHTML = renderCheatContent(selected);
+});
+
+window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', (event) => {
+  if (event.matches) stopMotion(app);
 });
 
 registerSW({ immediate: true });

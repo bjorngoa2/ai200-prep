@@ -201,8 +201,8 @@ describe('domainStats', () => {
       b: { box: 1, due: NOW, correct: 0, wrong: 1 },
     };
     const [data, secure] = domainStats(questions, [DOMAINS[1], DOMAINS[3]], cards);
-    expect(data).toMatchObject({ total: 2, seen: 2, mastered: 1, accuracy: 0.6 });
-    expect(secure).toMatchObject({ total: 1, seen: 0, mastered: 0, accuracy: null });
+    expect(data).toMatchObject({ total: 2, seen: 2, mastered: 1, accuracy: 0.6, attempts: 5 });
+    expect(secure).toMatchObject({ total: 1, seen: 0, mastered: 0, accuracy: null, attempts: 0 });
   });
 });
 
