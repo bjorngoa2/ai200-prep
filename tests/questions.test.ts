@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DOMAINS, QUESTIONS, SKILLS } from '../src/questions';
 import { MIN_QUESTIONS_PER_SKILL } from '../src/skills';
 import type { QuestionDraft } from '../src/types';
+import { CHEAT_SHEET } from '../src/cheatsheet';
 
 describe('question bank', () => {
   it('has unique ids', () => {
@@ -12,6 +13,17 @@ describe('question bank', () => {
   it('has unique skill ids that each belong to a domain', () => {
     expect(new Set(SKILLS.map((s) => s.id)).size).toBe(SKILLS.length);
     for (const s of SKILLS) expect(DOMAINS.map((d) => d.id)).toContain(s.domain);
+  });
+
+  it('has reference notes for every skill and no unknown skills', () => {
+    expect(Object.keys(CHEAT_SHEET).sort()).toEqual(SKILLS.map((skill) => skill.id).sort());
+    for (const notes of Object.values(CHEAT_SHEET)) {
+      expect(notes.length).toBeGreaterThan(0);
+      for (const note of notes) {
+        expect(note.trim()).not.toBe('');
+        expect((note.match(/`/g) ?? []).length % 2).toBe(0);
+      }
+    }
   });
 
   it.each(SKILLS.map((s) => [s.id, s] as const))('skill %s has enough questions', (_, skill) => {

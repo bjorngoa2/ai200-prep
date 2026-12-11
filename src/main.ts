@@ -1,6 +1,7 @@
 import './style.css';
 import { registerSW } from 'virtual:pwa-register';
 import { DOMAINS, QUESTIONS, SKILLS } from './questions';
+import { CHEAT_SHEET } from './cheatsheet';
 import {
   PASS_SCORE,
   READY_DOMAIN_SHARE,
@@ -207,6 +208,11 @@ function renderHome(): string {
         <span>Question ${resumable.index + 1} of ${resumable.questionIds.length}</span>
       </button>` : ''}
 
+    <button class="action cheat-entry" data-action="open-cheat">
+      <strong>Cheat sheet</strong>
+      <span>Search all exam skills · available offline</span>
+    </button>
+
     <button class="action primary" data-action="quick">
       <strong>Quick session</strong>
       <span>${QUICK_SIZE} questions · reviews first, then new ones</span>
@@ -235,7 +241,46 @@ function renderHome(): string {
         and you pass ${READY_STREAK} different mock exams in a row with ${READY_SCORE}+ and at least ${pct(READY_DOMAIN_SHARE)} in every area.
         That bar is deliberately higher than the real exam's ${PASS_SCORE}, because the mock score is a linear estimate.</p>
       <button class="link-button" data-action="reset">Reset progress</button>
-    </footer>`;
+    </footer>
+    ${renderCheatSheet()}`;
+}
+
+function renderCheatSheet(): string {
+  const recent = state.session && byId.get(state.session.questionIds[state.session.index]);
+  const selected = recent?.skill ?? SKILLS[0].id;
+  return `
+    <dialog class="cheat-sheet" aria-labelledby="cheat-title">
+      <div class="cheat-header">
+        <div><h2 id="cheat-title">Cheat sheet</h2><p class="muted small">Quick reference · available offline</p></div>
+        <button class="icon-button" data-action="close-cheat" aria-label="Close cheat sheet">✕</button>
+      </div>
+      <label for="cheat-search">Search topics and notes</label>
+      <input id="cheat-search" type="search" placeholder="e.g. managed identity, vectors" autocomplete="off">
+      <label for="cheat-skill">Skill${recent ? ' · initially selected from your last question' : ''}</label>
+      <select id="cheat-skill">${renderSkillOptions(SKILLS, selected)}</select>
+      <div id="cheat-content" aria-live="polite">${renderCheatContent(selected)}</div>
+    </dialog>`;
+}
+
+function renderSkillOptions(skills: typeof SKILLS, selected: string): string {
+  return DOMAINS.map((domain) => {
+    const inDomain = skills.filter((skill) => skill.domain === domain.id);
+    if (!inDomain.length) return '';
+    return `<optgroup label="${escapeHtml(domain.name)}">${inDomain.map((skill) =>
+      `<option value="${escapeHtml(skill.id)}" ${skill.id === selected ? 'selected' : ''}>${escapeHtml(skill.name)}</option>`).join('')}</optgroup>`;
+  }).join('');
+}
+
+function renderCheatContent(skillId: string): string {
+  const skill = SKILLS.find((item) => item.id === skillId);
+  if (!skill) return '<p class="muted">No matching skills. Try another search.</p>';
+  const links = [...new Set(QUESTIONS.filter((question) => question.skill === skillId).map((question) => question.link))].slice(0, 4);
+  return `
+    <p class="tag">${escapeHtml(domainName.get(skill.domain) ?? '')}</p>
+    <h3>${escapeHtml(skill.name)}</h3>
+    <ul>${(CHEAT_SHEET[skillId] ?? []).map((note) => `<li>${fmt(note)}</li>`).join('')}</ul>
+    ${links.length ? `<p class="small"><strong>Microsoft Learn</strong> · external links require a connection</p>
+      <div class="cheat-links">${links.map((link, index) => `<a href="${escapeHtml(link)}" target="_blank" rel="noopener">Related article ${index + 1} ↗</a>`).join('')}</div>` : ''}`;
 }
 
 function renderSession(session: Session): string {
@@ -438,6 +483,10 @@ app.addEventListener('click', (event) => {
   const now = Date.now();
 
   switch (target.dataset.action) {
+    case 'open-cheat':
+      return app.querySelector<HTMLDialogElement>('.cheat-sheet')?.showModal();
+    case 'close-cheat':
+      return app.querySelector<HTMLDialogElement>('.cheat-sheet')?.close();
     case 'quick':
       return startSession('practice', 'Quick session', pickQuickSession(QUESTIONS, state.cards, now, QUICK_SIZE));
     case 'review':
@@ -491,6 +540,29 @@ app.addEventListener('click', (event) => {
       return finishSession();
     }
   }
+});
+
+app.addEventListener('change', (event) => {
+  const select = event.target as HTMLSelectElement;
+  if (select.id !== 'cheat-skill') return;
+  const content = app.querySelector('#cheat-content');
+  if (content) content.innerHTML = renderCheatContent(select.value);
+});
+
+app.addEventListener('input', (event) => {
+  const input = event.target as HTMLInputElement;
+  if (input.id !== 'cheat-search') return;
+  const select = app.querySelector<HTMLSelectElement>('#cheat-skill')!;
+  const terms = input.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = SKILLS.filter((skill) => {
+    const topics = QUESTIONS.filter((question) => question.skill === skill.id).map((question) => question.topic);
+    const text = [skill.name, skill.text, domainName.get(skill.domain), ...topics, ...(CHEAT_SHEET[skill.id] ?? [])].join(' ').toLocaleLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+  const selected = matches.some((skill) => skill.id === select.value) ? select.value : matches[0]?.id ?? '';
+  select.innerHTML = renderSkillOptions(matches, selected);
+  select.disabled = matches.length === 0;
+  app.querySelector('#cheat-content')!.innerHTML = renderCheatContent(selected);
 });
 
 registerSW({ immediate: true });

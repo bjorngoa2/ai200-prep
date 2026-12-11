@@ -157,6 +157,35 @@ button:disabled { cursor: default; }
 .action.resume { border-color: var(--warn); }
 .action.domain .bar { margin: 8px 0 6px; }
 
+.cheat-sheet {
+  width: min(100% - 32px, 608px);
+  max-height: min(80vh, 700px);
+  margin: auto;
+  padding: 20px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-y: auto;
+}
+.cheat-sheet::backdrop { background: rgb(0 0 0 / 65%); }
+.cheat-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 20px; }
+.cheat-header h2 { font-size: 1.2rem; margin: 0; }
+.cheat-sheet label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 0.875rem; }
+.cheat-sheet select, .cheat-sheet input {
+  width: 100%; min-height: 48px; padding: 10px;
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 10px; font: inherit;
+}
+.cheat-sheet input { margin-bottom: 16px; }
+.cheat-sheet select:disabled { opacity: 0.6; }
+#cheat-content { margin-top: 24px; }
+#cheat-content h3 { margin: 0; font-size: 1.1rem; }
+#cheat-content ul { padding-left: 22px; margin: 12px 0 20px; }
+#cheat-content li + li { margin-top: 10px; }
+#cheat-content > .small { margin-top: 4px; }
+.cheat-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+
 footer { margin-top: 32px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
 
 .link-button { background: none; border: none; padding: 0; color: var(--bad); font-size: 0.875rem; }
